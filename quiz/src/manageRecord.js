@@ -22,6 +22,14 @@ let showInDaysDataState = [];
 let currentViewData = []; // cache for the currently rendered dataset
 let currentViewType = "all";
 
+// Every record carries `_src` ('test' = level data, 'user' = user data) because the
+// search shows records from both stores and their ids can collide.
+// Pending changes above store { id, _src, ... } for the same reason.
+const primarySrc = topic == 0 ? "user" : "test";
+let allLevelsData = null; // all levels + user data of the language pair, loaded on first search
+let allLevelsPromise = null;
+let topicNames = null; // topicId -> level name, for the tag shown on search results
+
 var subject = parseInt(JSON.parse(localStorage.getItem("source-language") || "{}")?.id || 1);
 var targetSubjectId = parseInt(JSON.parse(localStorage.getItem("target-language") || "{}")?.id || 1);
 
@@ -254,6 +262,102 @@ function countTotalUserData() {
 }
 
 
+function isSameRecord(a, b) {
+  return a.id === b.id && a._src === b._src;
+}
+
+function storeNameFor(src) {
+  return src === "user" ? "userData" : "data";
+}
+
+// Opens an existing database without creating it (a missing one rejects).
+function openExistingDB(name) {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(name, 1);
+    req.onsuccess = (e) => resolve(e.target.result);
+    req.onerror = (e) => reject(e.target.error);
+    req.onupgradeneeded = (e) => e.target.transaction.abort();
+  });
+}
+
+const extraDBPromises = {};
+function getDBFor(src) {
+  if (src === primarySrc && db) return Promise.resolve(db);
+  if (src === "user" && userDB) return Promise.resolve(userDB);
+  if (!extraDBPromises[src]) {
+    extraDBPromises[src] = openExistingDB(src); // db names match: 'test' / 'user'
+  }
+  return extraDBPromises[src];
+}
+
+function readAllFromStore(idb, store) {
+  return new Promise((resolve, reject) => {
+    if (!idb.objectStoreNames.contains(store)) return resolve([]);
+    const req = idb.transaction(store, "readonly").objectStore(store).getAll();
+    req.onsuccess = () => resolve(req.result || []);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function readPairRecords(src) {
+  try {
+    const idb = await getDBFor(src);
+    const records = await readAllFromStore(idb, storeNameFor(src));
+    return records
+      .filter(
+        (r) => Number(r.sourceSubjectId) === subject && Number(r.targetSubjectId) === targetSubjectId
+      )
+      .map((r) => ({ ...r, _src: src }));
+  } catch (err) {
+    console.warn(`Could not read '${src}' records for search:`, err);
+    return [];
+  }
+}
+
+async function loadTopicNames() {
+  if (topicNames) return topicNames;
+  topicNames = new Map();
+  try {
+    const idb = await openExistingDB("topic");
+    const topics = await readAllFromStore(idb, "topicData");
+    idb.close();
+    topics.forEach((t) => topicNames.set(String(t.id), t.name));
+  } catch (err) {
+    console.warn("Could not read topic names:", err);
+  }
+  return topicNames;
+}
+
+function loadAllLevelsData() {
+  if (!allLevelsPromise) {
+    allLevelsPromise = Promise.all([
+      readPairRecords("test"),
+      readPairRecords("user"),
+      loadTopicNames(),
+    ]).then(([levelRecords, userRecords]) => {
+      allLevelsData = levelRecords.concat(userRecords);
+      return allLevelsData;
+    });
+  }
+  return allLevelsPromise;
+}
+
+function invalidateAllLevelsData() {
+  allLevelsPromise = null;
+  allLevelsData = null;
+}
+
+function levelLabel(item) {
+  if (item._src === "user") return "User Defined";
+  return (topicNames && topicNames.get(String(item.topicId))) || `Level ${item.topicId}`;
+}
+
+function escapeHtml(text) {
+  return String(text ?? "").replace(/[&<>"']/g, (ch) => (
+    { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]
+  ));
+}
+
 // Apply pending changes to data before rendering/searching
 function applyPendingChanges(data) {
   // Create a deep copy of the data array
@@ -261,7 +365,7 @@ function applyPendingChanges(data) {
 
   // Apply favorite changes
   changeFavDataState.forEach(change => {
-    const item = dataWithChanges.find(d => d.id === change.id);
+    const item = dataWithChanges.find(d => isSameRecord(d, change));
     if (item) {
       item.isFav = change.isFav;
     }
@@ -269,7 +373,7 @@ function applyPendingChanges(data) {
 
   // Apply skip changes
   changeSkipDataState.forEach(change => {
-    const item = dataWithChanges.find(d => d.id === change.id);
+    const item = dataWithChanges.find(d => isSameRecord(d, change));
     if (item) {
       item.isSkip = change.isSkip;
     }
@@ -277,7 +381,7 @@ function applyPendingChanges(data) {
 
   // Apply showInDays changes
   showInDaysDataState.forEach(change => {
-    const item = dataWithChanges.find(d => d.id === change.id);
+    const item = dataWithChanges.find(d => isSameRecord(d, change));
     if (item) {
       item.showInDays = change.value;
     }
@@ -286,7 +390,8 @@ function applyPendingChanges(data) {
   return dataWithChanges;
 }
 
-function renderRows(data) {
+// showLevel: add the level name under each value (used for search results across levels)
+function renderRows(data, showLevel = false) {
   const dataTable = document.getElementById("dataTable");
   const tbody = dataTable.querySelector("tbody");
   tbody.innerHTML = "";
@@ -296,10 +401,27 @@ function renderRows(data) {
 
   let idNumber = 1;
   dataWithChanges.forEach((rowData) => {
-    const row = appendData(rowData, idNumber);
+    const row = appendData(rowData, idNumber, showLevel);
     tbody.appendChild(row);
     idNumber++;
   });
+}
+
+function filterByView(data, viewType) {
+  switch (viewType) {
+    case "fav":
+      return data.filter((item) => item.isFav);
+    case "skip":
+      return data.filter((item) => item.isSkip);
+    case "current":
+      return data.filter((item) => item?.showInDays == 0);
+    case "red":
+      return data.filter(
+        (item) => String(item?.status || '').toUpperCase().charAt(0) === 'R'
+      );
+    default:
+      return data;
+  }
 }
 
 async function renderView(viewType = "all") {
@@ -310,36 +432,17 @@ async function renderView(viewType = "all") {
 
   try {
     const allData = await getData();
-    let filteredData = allData;
-
-    switch (viewType) {
-      case "fav":
-        filteredData = allData.filter((item) => item.isFav);
-        break;
-      case "skip":
-        filteredData = allData.filter((item) => item.isSkip);
-        break;
-      case "current":
-        filteredData = allData.filter((item) => item?.showInDays == 0);
-        break;
-      case "red":
-        filteredData = allData.filter(
-          (item) => String(item?.status || '').toUpperCase().charAt(0) === 'R'
-        );
-        break;
-      default:
-        filteredData = allData;
-        break;
-    }
+    const filteredData = filterByView(allData, viewType);
 
     currentViewType = viewType;
     currentViewData = filteredData;
-    renderRows(filteredData);
 
-    // Re-apply active search, if any
+    // An active search shows matches from all levels instead of the opened level
     const searchInput = document.getElementById("recordSearchInput");
     if (searchInput && searchInput.value.trim()) {
-      handleSearchInput({ target: searchInput });
+      handleSearchInput();
+    } else {
+      renderRows(filteredData);
     }
   } catch (error) {
     console.error("Error rendering data:", error);
@@ -366,60 +469,29 @@ function displayRedData() {
   renderView("red");
 }
 
-function updateIsFavFlag(id, isFav) {
-  const transaction = db.transaction(storeName, "readwrite");
-  const objectStore = transaction.objectStore(storeName);
+// Applies `mutate` to the stored record of a pending change, or deletes it when
+// `mutate` is null. Resolves when the write is committed.
+function updateRecord(change, mutate) {
+  return getDBFor(change._src).then((idb) => new Promise((resolve, reject) => {
+    const store = storeNameFor(change._src);
+    const transaction = idb.transaction(store, "readwrite");
+    const objectStore = transaction.objectStore(store);
 
-  const request = objectStore.get(id);
-  request.onsuccess = (event) => {
-    const data = event.target.result;
-    if (data) {
-      data.isFav = isFav;
-      objectStore.put(data);
-      console.log(id, isFav);
-    }
-  };
-}
-
-function updateIsSkipFlag(id, isSkip) {
-  const transaction = db.transaction(storeName, "readwrite");
-  const objectStore = transaction.objectStore(storeName);
-
-  const request = objectStore.get(id);
-  request.onsuccess = (event) => {
-    const data = event.target.result;
-    if (data) {
-      data.isSkip = isSkip;
-      objectStore.put(data);
-    }
-  };
-}
-
-function deleteDBData(id) {
-  const transaction = db.transaction(storeName, "readwrite");
-  const objectStore = transaction.objectStore(storeName);
-
-  const request = objectStore.get(id);
-  request.onsuccess = (event) => {
-    const data = event.target.result;
-    if (data) {
-      objectStore.delete(id);
-    }
-  };
-}
-function showInDaysData(item) {
-  const transaction = db.transaction(storeName, "readwrite");
-  const objectStore = transaction.objectStore(storeName);
-
-  const request = objectStore.get(item.id);
-  request.onsuccess = (event) => {
-    const data = event.target.result;
-    if (data) {
-      data.showInDays = parseInt(item.value || 0);
-      // data.lastShown = item.value || 0;
-      objectStore.put(data);
-    }
-  };
+    const request = objectStore.get(change.id);
+    request.onsuccess = () => {
+      const record = request.result;
+      if (!record) return;
+      if (mutate) {
+        mutate(record);
+        objectStore.put(record);
+      } else {
+        objectStore.delete(change.id);
+      }
+    };
+    transaction.oncomplete = () => resolve();
+    transaction.onerror = () => reject(transaction.error);
+    transaction.onabort = () => reject(transaction.error);
+  }));
 }
 
 function updateFavoritesTable(db) {
@@ -487,87 +559,31 @@ function loadUpdatedTable() {
   }
 }
 
-function updateData() {
+async function updateData() {
   try {
-    changeFavDataState.forEach((item) => {
-      updateIsFavFlag(item.id, item.isFav);
-    });
+    // Deletes go last so they win over other edits of the same record
+    await Promise.all([
+      ...changeFavDataState.map((item) => updateRecord(item, (rec) => { rec.isFav = item.isFav; })),
+      ...changeSkipDataState.map((item) => updateRecord(item, (rec) => { rec.isSkip = item.isSkip; })),
+      ...showInDaysDataState.map((item) => updateRecord(item, (rec) => { rec.showInDays = parseInt(item.value || 0); })),
+      ...deleteData.map((item) => updateRecord(item, null)),
+    ]);
 
-    changeSkipDataState.forEach((item) => {
-      updateIsSkipFlag(item.id, item.isSkip);
-    });
-
-    deleteData.forEach((item) => {
-      deleteDBData(item.id);
-    });
-
-    showInDaysDataState.forEach((item) => {
-      showInDaysData(item);
-    });
-
+    showInDaysDataState = [];
     hideUpdateOption();
+    invalidateAllLevelsData();
     loadUpdatedTable();
     showToast("Data updated !!");
     countTotalUserData();
-
-    // var navbarToggle = document.querySelector(".navbar-toggler");
-    // var navbarCollapse = document.querySelector(".navbar-collapse");
-
-    // if (navbarCollapse.classList.contains("show")) {
-    //   navbarCollapse.classList.remove("show");
-    // } else {
-    //   navbarCollapse.classList.add("show");
-    // }
   } catch (error) {
-    createToast(error.message); // 3000ms duration
+    showToast(error?.message || "Update failed !!");
   }
 }
 
 function undoData() {
-  changeSkipDataState.forEach((item) => {
-    const checkbox = document.querySelector(
-      `input[type="checkbox"][data-id="${item.id}"].skip`
-    );
-    console.log(checkbox);
-    checkbox.checked = !item.isSkip;
-  });
-
-  changeFavDataState.forEach((item) => {
-    const checkbox = document.querySelector(
-      `input[type="checkbox"][data-id="${item.id}"].favorite`
-    );
-    checkbox.checked = !item.isFav;
-  });
-
-  deleteData.forEach((item) => {
-    const checkbox = document.querySelector(
-      `input[type="checkbox"][data-id="${item.id}"].delete`
-    );
-    checkbox.checked = false;
-  });
-
-  const updateIcons = document.querySelectorAll(".update-icon");
-
-  // Loop through all the elements with the class "update-icon"
-  updateIcons.forEach(function (updateIcon) {
-    updateIcon.style.display = "none"; // To make the element visible
-  });
-
-  //clear array data
-  changeFavDataState.length = 0;
-  changeSkipDataState.length = 0;
-  deleteData.length = 0;
-
-  loadUpdatedTable();
-
-  // var navbarToggle = document.querySelector(".navbar-toggler");
-  // var navbarCollapse = document.querySelector(".navbar-collapse");
-
-  // if (navbarCollapse.classList.contains("show")) {
-  //   navbarCollapse.classList.remove("show");
-  // } else {
-  //   navbarCollapse.classList.add("show");
-  // }
+  showInDaysDataState = [];
+  hideUpdateOption(); // also clears the fav/skip/delete changes
+  loadUpdatedTable(); // re-render from the database
 }
 
 function getStatusTextColor(status) {
@@ -580,12 +596,29 @@ function getStatusTextColor(status) {
   }
 }
 
-function appendData(data, idNumber) {
+// Adds or removes a pending change for this record (a second toggle undoes the first).
+function togglePendingChange(list, data, change) {
+  const index = list.findIndex((item) => isSameRecord(item, data));
+  if (index >= 0) {
+    list.splice(index, 1);
+  } else {
+    list.push({ id: data.id, _src: data._src, ...change });
+  }
+  changeUpdateOption();
+}
+
+// Original (unsaved) record, to tell whether an edit returns to the stored value
+function findOriginalRecord(data) {
+  return currentViewData.find((item) => isSameRecord(item, data))
+    || (allLevelsData || []).find((item) => isSameRecord(item, data));
+}
+
+function appendData(data, idNumber, showLevel = false) {
 
   const row = document.createElement("tr");
 
   // Check if item is marked for deletion
-  const isMarkedForDelete = deleteData.some(item => item.id === data.id);
+  const isMarkedForDelete = deleteData.some(item => isSameRecord(item, data));
 
   const recordTitle = encodeURIComponent(value == 'true' ? (data.target || '') : (data.source || ''));
 
@@ -599,144 +632,33 @@ function appendData(data, idNumber) {
   row.innerHTML = `
     <td style="${cellStyle}">${idNumber}</td>
     <td style="${cellStyle}">
-      <a href="#" onclick="event.preventDefault(); window.location.href='retentionHub.html?id=${data.id}&title=${recordTitle}'" style="color: inherit; text-decoration: underline; cursor: pointer;">
+      <a href="#" onclick="event.preventDefault(); window.location.href='retentionHub.html?id=${data.id}&src=${data._src}&title=${recordTitle}'" style="color: inherit; text-decoration: underline; cursor: pointer;">
         ${hasMnemonic ? "*" : ""}${value == "true" ? data.target : data.source}
       </a>
+      ${showLevel ? `<small class="record-level-tag">${escapeHtml(levelLabel(data))}</small>` : ""}
     </td>
-    <td><input data-id="${data.id}" type="number" style="width: 60px;" class="showInDays" value="${data.showInDays}" /></td>
-    <td><input type="checkbox" data-id="${data.id}" class="favorite" ${data.isFav ? "checked" : ""} /></td>
-    <td><input type="checkbox" data-id="${data.id}" class="skip" ${data.isSkip ? "checked" : ""} /></td>
-    <td><input type="checkbox" data-id="${data.id}" class="delete" ${isMarkedForDelete ? "checked" : ""}/></td>
+    <td><input type="number" style="width: 60px;" class="showInDays" value="${data.showInDays}" /></td>
+    <td><input type="checkbox" class="favorite" ${data.isFav ? "checked" : ""} /></td>
+    <td><input type="checkbox" class="skip" ${data.isSkip ? "checked" : ""} /></td>
+    <td><input type="checkbox" class="delete" ${isMarkedForDelete ? "checked" : ""}/></td>
 `;
 
-
-
-  // Add an event listener to the fav checkbox
-  const checkbox = row.querySelector('input[type="checkbox"].favorite');
-  checkbox.addEventListener("change", (event) => {
-    const id = parseInt(event.target.getAttribute("data-id"));
-    let isExist = false;
-    const checked = event.target.checked;
-
-    // Update the 'isFav' flag in IndexedDB
-
-    // updateIsFavFlag(db, id, checked);
-
-    changeFavDataState.forEach((item, index) => {
-      if (item.id == data.id) {
-        isExist = true;
-        changeFavDataState.splice(index, 1);
-      }
-    });
-
-    console.log(isExist);
-
-    if (!isExist) {
-      const transaction = db.transaction(storeName, "readwrite");
-      const objectStore = transaction.objectStore(storeName);
-
-      const request = objectStore.get(id);
-
-      request.onsuccess = (event) => {
-        const data = event.target.result;
-        if (data) {
-          // data.isFav = checked;
-          const fav = { id: id, isFav: checked };
-          changeFavDataState.push(fav);
-          displayUpdateOption();
-        }
-      };
-    } else {
-      changeUpdateOption();
-      // Update the "Favorites" table in real-time
-      // updateFavoritesTable(db);sa
-    }
+  row.querySelector('input[type="checkbox"].favorite').addEventListener("change", (event) => {
+    togglePendingChange(changeFavDataState, data, { isFav: event.target.checked });
   });
 
-  // Add an event listener to the skip checkbox
-  const skipCheckBox = row.querySelector('input[type="checkbox"].skip');
-  skipCheckBox.addEventListener("change", (event) => {
-    const id = parseInt(event.target.getAttribute("data-id"));
-    let isExist = false;
-    let idNumber;
-    const checked = event.target.checked;
-
-    // Update the 'isFav' flag in IndexedDB
-    // updateIsSkipFlag(db, id, checked);
-
-    changeSkipDataState.forEach((item, index) => {
-      if (item.id == data.id) {
-        isExist = true;
-        changeSkipDataState.splice(index, 1);
-      }
-    });
-
-    if (!isExist) {
-      const transaction = db.transaction(storeName, "readwrite");
-      const objectStore = transaction.objectStore(storeName);
-
-      const request = objectStore.get(id);
-
-      request.onsuccess = (event) => {
-        const data = event.target.result;
-        if (data) {
-          // data.isSkip = checked;
-          const skip = { id: id, isSkip: checked };
-          changeSkipDataState.push(skip);
-          displayUpdateOption();
-        }
-      };
-    } else {
-      changeUpdateOption();
-    }
-
-    // Update the "Favorites" table in real-time
-    // updateFavoritesTable(db);sa
+  row.querySelector('input[type="checkbox"].skip').addEventListener("change", (event) => {
+    togglePendingChange(changeSkipDataState, data, { isSkip: event.target.checked });
   });
 
-  // Add an event listener to the delete checkbox
-  const deleteCheckBox = row.querySelector('input[type="checkbox"].delete');
-  deleteCheckBox.addEventListener("change", (event) => {
-    const id = parseInt(event.target.getAttribute("data-id"));
-    let isExist = false;
-    let idNumber;
-    const checked = event.target.checked;
-
-    // Update the 'isFav' flag in IndexedDB
-    // updateIsSkipFlag(db, id, checked);
-
-    deleteData.forEach((item, index) => {
-      if (item.id == data.id) {
-        isExist = true;
-        deleteData.splice(index, 1);
-      }
-    });
-
-    if (!isExist) {
-
-      const del = { id: id };
-      deleteData.push(del);
-
-      displayUpdateOption();
-    } else {
-      changeUpdateOption();
-    }
-
-    // Update the "Favorites" table in real-time
-    // updateFavoritesTable(db);sa
+  row.querySelector('input[type="checkbox"].delete').addEventListener("change", () => {
+    togglePendingChange(deleteData, data, {});
   });
 
-  // Add this line after the code where you append the <td> element to the row
-  const showInDaysInput = row.querySelector(
-    `input[data-id="${data.id}"].showInDays`
-  );
+  const showInDaysInput = row.querySelector("input.showInDays");
 
   // Add an event listener to the showInDays input
   showInDaysInput.addEventListener("input", (e) => {
-    const id = parseInt(e.target.getAttribute("data-id"));
-    const newValue = e.target.value;
-    let isExist = false;
-
     let value = parseInt(e.target.value);
     if (value < 0) {
       e.target.value = 0;
@@ -748,27 +670,13 @@ function appendData(data, idNumber) {
 
     value = parseInt(e.target.value);
 
-    // Get original value from currentViewData (before pending changes)
-    const originalItem = currentViewData.find(item => item.id === id);
+    // Compare with the stored value (before pending changes)
+    const originalItem = findOriginalRecord(data);
     const originalValue = originalItem ? originalItem.showInDays : data.showInDays;
 
-    showInDaysDataState.forEach((item, index) => {
-      if (item.id == id) {
-        isExist = true
-      }
-    });
-
-    if (!isExist && originalValue != value) {
-      const show = { id: id, value: value || 0 };
-      showInDaysDataState.push(show);
-    } else {
-      if (value == originalValue) {
-        showInDaysDataState = showInDaysDataState.filter((day) => day.id != id);
-      } else {
-        showInDaysDataState = showInDaysDataState.filter((day) => day.id != id);
-        const show = { id: id, value: value || 0 };
-        showInDaysDataState.push(show);
-      }
+    showInDaysDataState = showInDaysDataState.filter((item) => !isSameRecord(item, data));
+    if (originalValue != value) {
+      showInDaysDataState.push({ id: data.id, _src: data._src, value: value || 0 });
     }
 
     changeUpdateOption();
@@ -778,29 +686,41 @@ function appendData(data, idNumber) {
   return row;
 }
 
-function handleSearchInput(event) {
-  const term = event.target.value.trim();
-
-  // Apply pending changes to currentViewData before filtering
-  const dataWithChanges = applyPendingChanges(currentViewData);
+// Empty search shows the opened level. A search term matches records of
+// ALL levels plus user data of the language pair (still honouring the Show Fav/Skip/... view).
+async function handleSearchInput() {
+  const input = document.getElementById("recordSearchInput");
+  const term = (input?.value || "").trim().toLowerCase();
 
   if (!term) {
-    renderRows(dataWithChanges);
+    renderRows(currentViewData);
     return;
   }
 
-  const regex = new RegExp(term, "i");
-  const filtered = dataWithChanges.filter(
-    (item) => regex.test(item.source) || regex.test(item.target)
+  const data = await loadAllLevelsData();
+  if ((input.value || "").trim().toLowerCase() !== term) return; // a newer keystroke renders instead
+
+  const matches = (text) => String(text ?? "").toLowerCase().includes(term);
+  const filtered = filterByView(data, currentViewType).filter(
+    (item) => matches(item.source) || matches(item.target)
   );
 
-  renderRows(filtered);
+  renderRows(filtered, true);
 }
 
 const searchInputEl = document.getElementById("recordSearchInput");
 if (searchInputEl) {
   searchInputEl.addEventListener("input", handleSearchInput);
 }
+
+// Coming back from the Retention Hub with the browser's back button restores this page
+// from the back/forward cache: no script runs and the table (and search cache) would show
+// the values from before the edit. Reload them from the database.
+window.addEventListener("pageshow", (event) => {
+  if (!event.persisted || !db) return;
+  invalidateAllLevelsData();
+  loadUpdatedTable();
+});
 
 function changeUpdateOption() {
   if (
@@ -910,7 +830,7 @@ async function getData() {
     const req = request.getAll(range);
 
     req.onsuccess = (event) => {
-      allData = event.target.result;
+      allData = event.target.result.map((item) => ({ ...item, _src: primarySrc }));
       resolve(allData);
     };
 
@@ -972,6 +892,7 @@ async function addUserData(newData) {
     request.onsuccess = (event) => {
       console.log("Data added successfully.");
       showToast("Data added !!");
+      invalidateAllLevelsData();
       if (topic == 0) {
         loadUpdatedTable();
       }

@@ -50,6 +50,15 @@
       outline: none;
     }
 
+    /* Level name under each search result (search covers all levels) */
+    .record-level-tag {
+      display: block;
+      margin-top: 2px;
+      font-size: 11px;
+      font-weight: 400;
+      color: var(--lg-muted, #6b7b8d);
+    }
+
     /* Rest of the CSS remains the same */
   </style>
   <script src="./src/lgTheme.js"></script>
@@ -186,7 +195,7 @@
   <div id="snackbar"></div>
 
   <div class="search-container">
-    <input type="search" id="recordSearchInput" placeholder="Search source or target..." aria-label="Search records" />
+    <input type="search" id="recordSearchInput" placeholder="Search all levels and user data..." aria-label="Search records" />
   </div>
 
   <!-- Modal -->

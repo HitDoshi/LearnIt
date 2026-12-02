@@ -48,21 +48,33 @@
 
   <div class="rh-container">
 
-    <div class="rh-field-row">
-      <label class="rh-field-label">Source</label>
-      <input type="text" id="rd-source" disabled class="rh-field-input" />
+    <!-- Where the value lives (search on the Edit page spans all levels) + Edit/Save -->
+    <div class="rh-toolbar" id="rd-toolbar" style="display: none;">
+      <span id="rd-level" class="rh-level-badge"></span>
+      <button type="button" class="btn-save rh-edit-btn" id="rd-edit-btn">Edit</button>
     </div>
 
     <div class="rh-field-row">
-      <label class="rh-field-label">Target</label>
-      <input type="text" id="rd-target" disabled class="rh-field-input" />
+      <label class="rh-field-label" for="rd-source">Source</label>
+      <input type="text" id="rd-source" disabled class="rh-field-input" autocomplete="off" />
+    </div>
+
+    <div class="rh-field-row">
+      <label class="rh-field-label" for="rd-target">Target</label>
+      <input type="text" id="rd-target" disabled class="rh-field-input" autocomplete="off" />
+    </div>
+
+    <div class="rh-field-row">
+      <label class="rh-field-label" for="rd-note">Note</label>
+      <input type="text" id="rd-note" disabled class="rh-field-input" autocomplete="off" />
     </div>
 
     <hr class="rh-divider" />
 
     <div class="rh-stat-row">
-      <label class="rh-stat-label">Stats</label>
-      <span id="rd-stats" class="rh-stat-badge">—</span>
+      <label class="rh-stat-label" for="rd-stats">Stats</label>
+      <input type="text" id="rd-stats" disabled class="rh-stat-badge rh-stat-input" placeholder="—"
+        autocomplete="off" />
     </div>
 
     <div class="rh-stat-row">

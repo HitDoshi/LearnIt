@@ -97,9 +97,15 @@ function _getAllRecords(idb, storeName) {
   });
 }
 
+// How many Red/Yellow pairs to pick when the input is left blank.
+// The backend prompt uses 3-4 pairs, so sending exactly 3 means every word shown is used.
+const STUBBORN_PICK_COUNT = 3;
+
 // ─── Build stubborn array from Red/Yellow words in IndexedDB ───────────────────
-async function buildStubbornArray() {
+// Only words of the current language pair are used (the user DB holds every pair).
+async function buildStubbornArray(sourceId, targetId) {
   const pairs = [];
+  const seen = new Set();
 
   const targets = [
     { dbName: 'test', storeName: 'data' },
@@ -114,9 +120,14 @@ async function buildStubbornArray() {
 
       for (const rec of records) {
         const status = String(rec.status || '').toUpperCase().charAt(0);
-        if ((status === 'R' || status === 'Y') && rec.source && rec.target) {
-          pairs.push({ source: rec.source.trim(), target: rec.target.trim() });
-        }
+        if ((status !== 'R' && status !== 'Y') || !rec.source || !rec.target) continue;
+        if (Number(rec.sourceSubjectId) !== Number(sourceId) || Number(rec.targetSubjectId) !== Number(targetId)) continue;
+
+        const pair = { source: String(rec.source).trim(), target: String(rec.target).trim() };
+        const key = `${pair.source.toLowerCase()}|${pair.target.toLowerCase()}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        pairs.push(pair);
       }
     } catch (err) {
       console.warn(`[AI] Could not read '${dbName}' DB:`, err);
@@ -125,6 +136,15 @@ async function buildStubbornArray() {
 
   console.log(`[AI] ${pairs.length} Red/Yellow word pair(s) found for STUBBORN_ARRAY.`);
   return pairs;
+}
+
+function pickRandomPairs(pairs, count) {
+  const shuffled = pairs.slice();
+  for (let i = shuffled.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+  }
+  return shuffled.slice(0, count);
 }
 
 async function callAI(source, target, selectedTheme, units, stubbornArray, model, userProfile) {
@@ -199,9 +219,13 @@ document.addEventListener('DOMContentLoaded', () => {
   const outputDiv = document.getElementById('output');
 
   let currentPairs = null;
+  // Text we put in the box from random Red/Yellow words. While the box still holds
+  // exactly this text, it counts as "left blank" and new words are picked each time.
+  let autoPickedText = '';
 
   async function generateDialogue() {
-    const raw = unitsInput.value;
+    const isAutoPicked = !!autoPickedText && unitsInput.value.trim() === autoPickedText;
+    const raw = isAutoPicked ? '' : unitsInput.value;
     const { valid, units } = validateInput(raw);
 
     if (!valid) {
@@ -228,10 +252,18 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const unitsText = units.join('; ');
 
-    // Build stubborn array (only needed when units is blank)
+    // Blank input: pick random Red/Yellow words and show them in the box
     let stubbornArray = [];
     if (!unitsText) {
-      stubbornArray = await buildStubbornArray();
+      const allStubborn = await buildStubbornArray(sourceLang.id, targetLang.id);
+      stubbornArray = pickRandomPairs(allStubborn, STUBBORN_PICK_COUNT);
+      autoPickedText = stubbornArray.map((p) => p.source).join('; ');
+      unitsInput.value = autoPickedText;
+      if (stubbornArray.length === 0) {
+        showToast(`No Red/Yellow words found for ${sourceLang.name} → ${targetLang.name}, so a free dialogue is created.`);
+      }
+    } else {
+      autoPickedText = '';
     }
 
     // Selected model
@@ -305,6 +337,7 @@ document.addEventListener('DOMContentLoaded', () => {
         showToast('Dialogue saved!');
         outputSection.style.display = 'none';
         unitsInput.value = '';
+        autoPickedText = '';
         currentPairs = null;
       } else {
         showToast(data?.message || 'Save failed.');

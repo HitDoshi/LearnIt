@@ -542,27 +542,7 @@ input[type="number"]:not(.form-control):focus {
   width: 100%;
   max-width: 480px;
   margin: 0 auto;
-  padding: 28px 16px 8px;
-}
-
-.page-home .home-hero {
-  margin-bottom: 18px;
-  padding: 0 4px;
-  animation: lgRise 0.35s var(--lg-ease) backwards;
-}
-
-.page-home .home-title {
-  margin: 0 0 6px;
-  color: var(--lg-text);
-  font-size: 26px;
-  font-weight: 700;
-  letter-spacing: -0.2px;
-}
-
-.page-home .home-subtitle {
-  margin: 0;
-  color: var(--lg-muted);
-  font-size: 15px;
+  padding: 20px 16px 8px;
 }
 
 .page-home .home-card {
@@ -2097,6 +2077,12 @@ iframe[src*="typeIt/TypeIt.html"] {
 
 :root[data-theme="dark"] .rh-stat-badge {
   background-color: var(--lg-surface-muted);
+  color: var(--lg-text);
+}
+
+:root[data-theme="dark"] .rh-field-input:not(:disabled),
+:root[data-theme="dark"] .rh-stat-input:not(:disabled) {
+  background-color: transparent;
   color: var(--lg-text);
 }
 
