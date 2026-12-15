@@ -11,8 +11,60 @@ function dialogueListCacheKey() {
   return "dialogue-list:" + lgCache.tokenKey();
 }
 
+function isType1User() {
+  try {
+    const user = JSON.parse(localStorage.getItem("user") || "{}");
+    return String(user?.userType ?? "") === "1";
+  } catch (e) {
+    return false;
+  }
+}
+
+function isUserDialogueId(dialogueId) {
+  return String(dialogueId || "").trim().startsWith("A0.00.");
+}
+
+function lastDialogueSegment(dialogueId) {
+  const parts = String(dialogueId || "").trim().split(".");
+  return parts[parts.length - 1] || "";
+}
+
+function compareDialogues(a, b) {
+  const aId = String(a?.dialogue_id || "").trim();
+  const bId = String(b?.dialogue_id || "").trim();
+  const aIsUD = isUserDialogueId(aId) ? 1 : 0;
+  const bIsUD = isUserDialogueId(bId) ? 1 : 0;
+  if (aIsUD !== bIsUD) return aIsUD - bIsUD;
+
+  const aSeg = lastDialogueSegment(aId);
+  const bSeg = lastDialogueSegment(bId);
+  const aNum = /^\d+$/.test(aSeg) ? parseInt(aSeg, 10) : NaN;
+  const bNum = /^\d+$/.test(bSeg) ? parseInt(bSeg, 10) : NaN;
+
+  if (!Number.isNaN(aNum) && !Number.isNaN(bNum)) {
+    if (aNum !== bNum) return aNum - bNum;
+  } else {
+    const segCmp = aSeg.localeCompare(bSeg, undefined, {
+      numeric: true,
+      sensitivity: "base",
+    });
+    if (segCmp !== 0) return segCmp;
+  }
+
+  const cmp = aId.localeCompare(bId, undefined, {
+    numeric: true,
+    sensitivity: "base",
+  });
+  if (cmp !== 0) return cmp;
+  return Number(a?.id || 0) - Number(b?.id || 0);
+}
+
 function applyUserDialogues(data) {
-  dialogueData = (data?.data || []).filter(item => item.dialogue_id && item.dialogue_id.startsWith('A0.00.'));
+  const list = (data?.data || []).filter((item) => item && item.dialogue_id);
+  const filtered = isType1User()
+    ? list
+    : list.filter((item) => isUserDialogueId(item.dialogue_id));
+  dialogueData = filtered.slice().sort(compareDialogues);
   renderDialogueRows(dialogueData);
 }
 
@@ -93,19 +145,27 @@ function createDialogueRow(dialogue) {
   idTd.appendChild(idLink);
 
   const deleteTd = document.createElement("td");
-  const deleteCheckbox = document.createElement("input");
-  deleteCheckbox.type = "checkbox";
-  deleteCheckbox.className = "record-checkbox";
-  deleteCheckbox.style.cursor = "pointer";
-  deleteCheckbox.addEventListener("change", (e) => {
-    if (e.target.checked) {
-      pendingDeletions.add(dialogue.dialogue_id);
-    } else {
-      pendingDeletions.delete(dialogue.dialogue_id);
-    }
-    changeUpdateOption();
-  });
-  deleteTd.appendChild(deleteCheckbox);
+  if (isUserDialogueId(dialogue?.dialogue_id)) {
+    const deleteCheckbox = document.createElement("input");
+    deleteCheckbox.type = "checkbox";
+    deleteCheckbox.className = "record-checkbox";
+    deleteCheckbox.style.cursor = "pointer";
+    deleteCheckbox.addEventListener("change", (e) => {
+      if (e.target.checked) {
+        pendingDeletions.add(dialogue.dialogue_id);
+      } else {
+        pendingDeletions.delete(dialogue.dialogue_id);
+      }
+      changeUpdateOption();
+    });
+    deleteTd.appendChild(deleteCheckbox);
+  } else {
+    const dash = document.createElement("span");
+    dash.textContent = "—";
+    dash.style.opacity = "0.45";
+    dash.title = "Pre-built dialogues cannot be deleted";
+    deleteTd.appendChild(dash);
+  }
 
   row.appendChild(idTd);
   row.appendChild(deleteTd);

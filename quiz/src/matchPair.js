@@ -30,10 +30,11 @@ function replaceStateWithHistory(page) {
   window.location.href = page;
 }
 
-// Open TypeIt from Match Pairs context (Level 1 + Level 2 from IndexedDB)
+// Open TypeIt from Match Pairs: it practises Red/Yellow/Fav cards of ALL levels.
+// '?from=matchPairs' makes TypeIt's back button return here.
 function openTypeItFromMatchPairs() {
   localStorage.setItem('typeit_source', 'matchPairs');
-  replaceStateWithHistory('TypeIt.html');
+  replaceStateWithHistory('TypeIt.html?from=matchPairs');
 }
 
 // icon back press function
@@ -153,30 +154,21 @@ function getData() {
 
     console.log(allData);
 
+    if (allData.length === 0) {
+      document.getElementById("dataTable").style.display = 'none';
+      document.getElementById("suggestion").style.display = 'block';
+      return;
+    }
+
     if (allData.length > 0) {
-      allData = shuffle(allData);
+      // 20 random Red / Yellow / Fav cards of the current topic (not skipped, showInDays=0)
+      const selectedData = shuffle(allData.filter((item) => {
+        const status = String(item.status || '').toUpperCase().charAt(0);
+        return item.isSkip === false && item.showInDays === 0 &&
+          (status === 'R' || status === 'Y' || item.isFav === true);
+      })).slice(0, 20);
 
-      // Favs first: isFav=true, isSkip=false, showInDays=0
-      var favData = allData.filter((item) => item.isFav === true && item.isSkip === false && item.showInDays === 0);
-      favData = shuffle(favData).slice(0, 20);
-
-      // Fill remaining slots with reds (status starts with 'R'), not already in favs
-      const favIds = new Set(favData.map(item => item.id));
-      const remaining = 20 - favData.length;
-      var redData = [];
-      if (remaining > 0) {
-        redData = allData.filter((item) =>
-          String(item.status || '').toUpperCase().charAt(0) === 'R' &&
-          item.isSkip === false &&
-          item.showInDays === 0 &&
-          !favIds.has(item.id)
-        );
-        redData = shuffle(redData).slice(0, remaining);
-      }
-
-      const selectedData = [...favData, ...redData];
-
-      console.log(`favs: ${favData.length}, reds: ${redData.length}, total: ${selectedData.length}`);
+      console.log(`Match Pairs: ${selectedData.length} Red/Yellow/Fav cards selected`);
 
       selectedData.forEach((item) => {
         source.push({ id: item.id, value: item.source });

@@ -7,6 +7,8 @@ document.getElementById('backButton').onclick = function () {
   window.location.href = 'manageUserDialogue.html';
 };
 
+const MAX_WORDS_PER_ENTRY = 4;
+
 function validateInput(raw) {
   if (!raw || !raw.trim()) return { valid: true, units: [] };
 
@@ -21,7 +23,7 @@ function validateInput(raw) {
 
   for (const unit of units) {
     const words = unit.split(/\s+/).filter((w) => w.length > 0);
-    if (words.length < 1 || words.length > 3) return { valid: false, units };
+    if (words.length < 1 || words.length > MAX_WORDS_PER_ENTRY) return { valid: false, units };
     for (const word of words) {
       if (!wordPattern.test(word)) return { valid: false, units };
     }
@@ -97,15 +99,15 @@ function _getAllRecords(idb, storeName) {
   });
 }
 
-// How many Red/Yellow pairs to pick when the input is left blank.
-// The backend prompt uses 3-4 pairs, so sending exactly 3 means every word shown is used.
-const STUBBORN_PICK_COUNT = 3;
+// How many pairs to pick when the input is left blank.
+// The backend prompt uses every pair sent, so every word shown in the box is used.
+const STUBBORN_PICK_COUNT = 4;
 
-// ─── Build stubborn array from Red/Yellow words in IndexedDB ───────────────────
-// Only words of the current language pair are used (the user DB holds every pair).
-async function buildStubbornArray(sourceId, targetId) {
-  const pairs = [];
-  const seen = new Set();
+// ─── Words for a blank input, from IndexedDB ───────────────────────────────────
+// Returns [red, yellow, fav] pair lists of the current language pair (the user DB
+// holds every pair). A word is in one list only: its best one (Red > Yellow > Fav).
+async function buildStubbornTiers(sourceId, targetId) {
+  const byKey = new Map(); // "source|target" -> { pair, rank }
 
   const targets = [
     { dbName: 'test', storeName: 'data' },
@@ -119,32 +121,41 @@ async function buildStubbornArray(sourceId, targetId) {
       idb.close();
 
       for (const rec of records) {
-        const status = String(rec.status || '').toUpperCase().charAt(0);
-        if ((status !== 'R' && status !== 'Y') || !rec.source || !rec.target) continue;
+        if (!rec.source || !rec.target) continue;
         if (Number(rec.sourceSubjectId) !== Number(sourceId) || Number(rec.targetSubjectId) !== Number(targetId)) continue;
+
+        const status = String(rec.status || '').toUpperCase().charAt(0);
+        const rank = status === 'R' ? 0 : status === 'Y' ? 1 : rec.isFav === true ? 2 : -1;
+        if (rank < 0) continue;
 
         const pair = { source: String(rec.source).trim(), target: String(rec.target).trim() };
         const key = `${pair.source.toLowerCase()}|${pair.target.toLowerCase()}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        pairs.push(pair);
+        const existing = byKey.get(key);
+        if (!existing || rank < existing.rank) byKey.set(key, { pair, rank });
       }
     } catch (err) {
       console.warn(`[AI] Could not read '${dbName}' DB:`, err);
     }
   }
 
-  console.log(`[AI] ${pairs.length} Red/Yellow word pair(s) found for STUBBORN_ARRAY.`);
-  return pairs;
+  const tiers = [[], [], []];
+  byKey.forEach(({ pair, rank }) => tiers[rank].push(pair));
+  console.log(`[AI] Words for STUBBORN_ARRAY - red: ${tiers[0].length}, yellow: ${tiers[1].length}, fav: ${tiers[2].length}`);
+  return tiers;
 }
 
-function pickRandomPairs(pairs, count) {
-  const shuffled = pairs.slice();
-  for (let i = shuffled.length - 1; i > 0; i--) {
+function shuffled(list) {
+  const copy = list.slice();
+  for (let i = copy.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
-    [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+    [copy[i], copy[j]] = [copy[j], copy[i]];
   }
-  return shuffled.slice(0, count);
+  return copy;
+}
+
+// Red first, then Yellow, then Favs; random within each group
+function pickStubbornPairs(tiers, count) {
+  return tiers.flatMap(shuffled).slice(0, count);
 }
 
 async function callAI(source, target, selectedTheme, units, stubbornArray, model, userProfile) {
@@ -219,7 +230,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const outputDiv = document.getElementById('output');
 
   let currentPairs = null;
-  // Text we put in the box from random Red/Yellow words. While the box still holds
+  // Text we put in the box from the picked Red/Yellow/Fav words. While the box still holds
   // exactly this text, it counts as "left blank" and new words are picked each time.
   let autoPickedText = '';
 
@@ -229,7 +240,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const { valid, units } = validateInput(raw);
 
     if (!valid) {
-      showToast('Invalid input. Use letters only, max 3 words per entry, separated by ;');
+      showToast(`Invalid input. Use letters only, max ${MAX_WORDS_PER_ENTRY} words per entry, separated by ;`);
       return;
     }
 
@@ -252,15 +263,15 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const unitsText = units.join('; ');
 
-    // Blank input: pick random Red/Yellow words and show them in the box
+    // Blank input: pick Red -> Yellow -> Fav words and show them in the box
     let stubbornArray = [];
     if (!unitsText) {
-      const allStubborn = await buildStubbornArray(sourceLang.id, targetLang.id);
-      stubbornArray = pickRandomPairs(allStubborn, STUBBORN_PICK_COUNT);
+      const tiers = await buildStubbornTiers(sourceLang.id, targetLang.id);
+      stubbornArray = pickStubbornPairs(tiers, STUBBORN_PICK_COUNT);
       autoPickedText = stubbornArray.map((p) => p.source).join('; ');
       unitsInput.value = autoPickedText;
       if (stubbornArray.length === 0) {
-        showToast(`No Red/Yellow words found for ${sourceLang.name} → ${targetLang.name}, so a free dialogue is created.`);
+        showToast(`No Red, Yellow or Favourite words found for ${sourceLang.name} → ${targetLang.name}, so a free dialogue is created.`);
       }
     } else {
       autoPickedText = '';

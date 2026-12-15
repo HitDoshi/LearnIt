@@ -490,7 +490,7 @@ function getStatsBgColor(status) {
     case "G": return "#c8f7c5"; // light green
     case "Y": return "#fff3cd"; // light yellow
     case "R": return "#f8d7da"; // light red
-    default: return "#e9ecef"; // default gray
+    default: return ""; // no inline color: the theme's stats background applies (readable in dark mode too)
   }
 }
 
@@ -1119,6 +1119,8 @@ function showData() {
       const prob = (data?.probability != null) ? parseFloat(data.probability).toFixed(2) : '-';
       const stat = data?.status || '-';
       statusLabel.textContent = `${prob}/${stat}`;
+      // Colored by status (R/Y/G/N) via CSS in theme.css
+      statusLabel.dataset.status = String(data?.status || '').toUpperCase().charAt(0);
     }
 
     // setTimer();

@@ -1000,7 +1000,7 @@
         // LearnIt integration:
         //   • data is auto-loaded instead of a file picker
         //       - Typing: ./Level1_typing_practice.txt
-        //       - Pairs:  current deck from IndexedDB (Match Pairs → Red/Yellow/Fav only)
+        //       - Pairs:  from IndexedDB (Match Pairs → Red/Yellow/Fav of ALL levels + user data)
         //                 or the current dialogue (Dialogue Practice)
         //   • the target language drives dead keys, the TTS voice and speech recognition
         //   • a hidden input opens the mobile virtual keyboard
@@ -1400,7 +1400,7 @@
         function emptyPairsMessage(){
             if(pairsLoading) return '⏳ Loading your deck...';
             if(TYPEIT_SOURCE === 'dialoguePlayer') return '⚠️ No dialogue sentences found. Please select a dialogue in Dialogue Practice first.';
-            if(TYPEIT_SOURCE === 'matchPairs') return '⚠️ No Red, Yellow or Favourite words in the current deck.';
+            if(TYPEIT_SOURCE === 'matchPairs') return '⚠️ No Red, Yellow or Favourite words in any level.';
             return '⚠️ No deck data found. Please check Manage Records has items loaded.';
         }
         function emptyPairsStatus(){
@@ -2189,6 +2189,41 @@
             }
         }
 
+        // Every record of one store (never creates the database)
+        function readWholeStore(dbName, storeName){
+            return new Promise((resolve) => {
+                try {
+                    const idb = window.indexedDB || window.mozIndexedDB || window.webkitIndexedDB || window.msIndexedDB;
+                    if(!idb){ resolve([]); return; }
+                    const openReq = idb.open(dbName, 1);
+                    openReq.onupgradeneeded = (ev) => { try { ev.target.transaction.abort(); } catch(e){} };
+                    openReq.onerror = () => resolve([]);
+                    openReq.onsuccess = (event) => {
+                        const db = event.target.result;
+                        try {
+                            if(!db.objectStoreNames.contains(storeName)){ db.close(); resolve([]); return; }
+                            const req = db.transaction(storeName, 'readonly').objectStore(storeName).getAll();
+                            req.onsuccess = (ev) => { resolve(ev.target.result || []); db.close(); };
+                            req.onerror = () => { resolve([]); db.close(); };
+                        } catch(err){
+                            db.close();
+                            resolve([]);
+                        }
+                    };
+                } catch(err){
+                    resolve([]);
+                }
+            });
+        }
+
+        // All levels ('test' DB) + user data ('user' DB) of the current language pair
+        async function readAllLevelsFromIndexedDB(){
+            const subject = parseInt(readStoredJson('source-language')?.id || 1);
+            const targetSubjectId = parseInt(TARGET_LANG?.id || 1);
+            const lists = await Promise.all([readWholeStore('test', 'data'), readWholeStore('user', 'userData')]);
+            return lists.flat().filter(r => r && Number(r.sourceSubjectId) === subject && Number(r.targetSubjectId) === targetSubjectId);
+        }
+
         // All records of the current subject/topic deck
         function readDeckFromIndexedDB(){
             return new Promise((resolve) => {
@@ -2238,6 +2273,16 @@
         }
         function hasBothSides(p){ return !!(p.source && p.target); }
         function statusLetter(record){ return String(record?.status || '').toUpperCase().charAt(0); }
+        // The same word can be both a level card and a user card
+        function uniquePairs(list){
+            const seen = new Set();
+            return list.filter(p => {
+                const key = (p.source + '|' + p.target).toLowerCase();
+                if(seen.has(key)) return false;
+                seen.add(key);
+                return true;
+            });
+        }
 
         async function loadPairsForContext(){
             let allPairs = [];
@@ -2249,14 +2294,18 @@
                     allPairs = (Array.isArray(list) ? list : []).map(toEnginePair).filter(hasBothSides);
                     testPairs = allPairs;
                 } else {
-                    const records = (await readDeckFromIndexedDB()).filter(r => r && r.isSkip !== true);
+                    const fromMatchPairs = TYPEIT_SOURCE === 'matchPairs';
+                    // From Match Pairs: ALL levels + user data of the language pair; otherwise the current deck
+                    const records = (await (fromMatchPairs ? readAllLevelsFromIndexedDB() : readDeckFromIndexedDB()))
+                        .filter(r => r && r.isSkip !== true);
                     allPairs = records.map(toEnginePair).filter(hasBothSides);
-                    if(TYPEIT_SOURCE === 'matchPairs'){
-                        // From Match Pairs: only Red, Yellow or Fav cards of the current deck (ShowInDays=0, not NS).
-                        // The rest of the deck still feeds the '<<' context list.
-                        testPairs = records
+                    if(fromMatchPairs){
+                        // Only Red, Yellow or Fav cards (ShowInDays=0, not NS) are practised.
+                        // The other cards still feed the '<<' context list.
+                        allPairs = uniquePairs(allPairs);
+                        testPairs = uniquePairs(records
                             .filter(r => !r.isNS && r.showInDays === 0 && (statusLetter(r) === 'R' || statusLetter(r) === 'Y' || r.isFav === true))
-                            .map(toEnginePair).filter(hasBothSides);
+                            .map(toEnginePair).filter(hasBothSides));
                     } else {
                         testPairs = allPairs;
                     }

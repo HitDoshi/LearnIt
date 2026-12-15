@@ -1250,6 +1250,12 @@ input[type="number"]:not(.form-control):focus {
   font-weight: 700;
 }
 
+/* "Status: 0.81/R" colored by status (data-status is set in test.js) */
+.page-practice .practice-footer #current_status_label[data-status="R"] { color: #c0392b; }
+.page-practice .practice-footer #current_status_label[data-status="Y"] { color: #d97706; }
+.page-practice .practice-footer #current_status_label[data-status="G"] { color: #1e7e34; }
+.page-practice .practice-footer #current_status_label[data-status="N"] { color: var(--lg-text); }
+
 @media (max-width: 400px) {
   .page-practice .practice-shell {
     padding-left: 10px;
@@ -1952,6 +1958,38 @@ iframe[src*="typeIt/TypeIt.html"] {
 
 :root[data-theme="dark"] #show_in_days_stats[style*="rgb(248, 215, 218)"] {
   background: #3d2226 !important;
+}
+
+:root[data-theme="dark"] .page-practice .practice-footer #current_status_label[data-status="R"] { color: #f08a7e; }
+:root[data-theme="dark"] .page-practice .practice-footer #current_status_label[data-status="Y"] { color: #f2b35a; }
+:root[data-theme="dark"] .page-practice .practice-footer #current_status_label[data-status="G"] { color: #6fd18f; }
+:root[data-theme="dark"] .page-practice .practice-footer #current_status_label[data-status="N"] { color: #ffffff; }
+
+/* Edit Dialogue modal: Bootstrap 5 paints every table cell white */
+:root[data-theme="dark"] #sentencesTable {
+  --bs-table-bg: transparent;
+  --bs-table-color: var(--lg-text);
+  --bs-table-border-color: var(--lg-border);
+  color: var(--lg-text);
+}
+
+:root[data-theme="dark"] #sentencesTable th {
+  background-color: var(--lg-surface-muted);
+  color: var(--lg-text);
+}
+
+:root[data-theme="dark"] #sentencesTable td {
+  background-color: transparent;
+  color: var(--lg-text);
+}
+
+:root[data-theme="dark"] #editSentencesModal .loading-backdrop {
+  background: rgba(0, 0, 0, 0.55);
+}
+
+:root[data-theme="dark"] #editSentencesModal .loading-box {
+  background: var(--lg-surface);
+  color: var(--lg-text);
 }
 
 :root[data-theme="dark"] .page-practice #vocab_api_status {
