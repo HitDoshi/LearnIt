@@ -1050,11 +1050,6 @@ input[type="number"]:not(.form-control):focus {
   opacity: 1;
 }
 
-.page-practice #value_1 {
-  font-size: 18px;
-  font-weight: 600;
-}
-
 .page-practice #enter_ans {
   border-width: 1.5px;
   background-color: var(--lg-input-bg);
